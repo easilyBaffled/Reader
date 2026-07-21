@@ -16,6 +16,7 @@ from audibleweb.db import get_connection, migrate
 from audibleweb.engines.base import TTSEngine
 from audibleweb.engines.kokoro import KokoroEngine
 from audibleweb.log import setup_logging
+from audibleweb.pipeline.queue import requeue_orphaned_jobs
 from audibleweb.plugins import PluginRegistry
 from audibleweb.worker import Worker
 
@@ -45,9 +46,12 @@ def create_app(
 ) -> Flask:
     app = Flask(__name__)
 
-    db_path = Path(db_path or os.environ.get("AUDIBLEWEB_DB_PATH", DEFAULT_DB_PATH)).resolve()
+    db_path = Path(
+        db_path or os.environ.get("AUDIBLEWEB_DB_PATH", DEFAULT_DB_PATH)
+    ).resolve()
     conn = get_connection(db_path)
     migrate(conn)
+    requeue_orphaned_jobs(conn, db_path.parent)
     conn.close()
     app.config["DB_PATH"] = db_path
 

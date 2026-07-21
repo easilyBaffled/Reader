@@ -10,6 +10,27 @@ This file maintains context between autonomous iterations.
 <!-- This section is a rolling window - keep only the last 3 entries -->
 <!-- Move older entries to archive.md -->
 
+### Iteration: reader-h8j.3 [Self-Healing Worker] Startup-requeue wiring (closed)
+`audibleweb/app.py` boot block + `tests/test_app.py` (append). 1 new test (347 total). No new deps.
+
+Key decisions:
+- Followed plan docs/superpowers/plans/2026-07-20-self-healing-worker.md Task 3 verbatim (TDD).
+- `create_app` boot: after `migrate(conn)`, before `conn.close()`, call
+  `requeue_orphaned_jobs(conn, db_path.parent)` — orphaned in-flight jobs
+  (extracting/normalizing/generating/publishing) reset to queued on every boot,
+  BEFORE any worker starts. data_dir = db_path.parent (matches audio/ + uploads/ convention).
+- Runs unconditionally (not gated on start_worker) — a fresh `create_app` with
+  start_worker=False still recovers orphans; worker gating is orthogonal.
+- Test `test_create_app_requeues_orphaned_jobs_on_boot`: inserts a 'generating' job,
+  calls create_app(start_worker=False), asserts status=='queued'. Self-contained
+  _FakeEngine (silence WAV) — no real TTS/Kokoro.
+- Ruff-formatted app.py: fixed PRE-EXISTING long line (L48 db_path assignment) from the
+  9-file dirty list — it's a file I touched, so left it better. Single Focus respected
+  (only my file, no unrelated sweeps).
+- reader-h8j.4 (watchdog) is the last epic task, independently ready.
+
+Files: audibleweb/app.py (modified), tests/test_app.py (modified).
+
 ### Iteration: reader-h8j.2 [Self-Healing Worker] Crash-proof worker loop + is_alive() (closed)
 `audibleweb/worker.py` + `tests/test_worker.py` (append). 2 new tests (346 total). No new deps.
 
@@ -55,30 +76,6 @@ Roadblock: `uv run ruff format --check .` flags 9 PRE-EXISTING unrelated files
 Left them alone (Single Focus). Future iterations: someone should `ruff format .` sweep.
 
 Files: audibleweb/pipeline/queue.py (modified), tests/test_queue.py (new).
-
-### Iteration: reader-8f2.10 [build-9] Wire pipeline/queue.py end-to-end (closed)
-`audibleweb/core/pipeline.py` — full pipeline (extract→clean→normalize→chunk→TTS→stitch→publish).
-`audibleweb/pipeline/queue.py` — job_audio_dir, cleanup_job_audio, fail_job helpers.
-`audibleweb/worker.py` — background asyncio worker + heartbeat. 9 new tests (267 total).
-New migration: `004_file_size.sql` (adds `file_size_bytes` col to jobs).
-
-Key decisions:
-- Pipeline lives in `core/pipeline.py` (was a z4v stub); `pipeline/queue.py` holds artifact helpers only.
-- `_synthesize_all` uses `asyncio.gather` for per-chunk parallelism; first exception re-raised.
-- Chunk audio dir cleaned up after stitch (`cleanup_job_audio`) — chunks table keeps status/path
-  until cleanup but audio bytes gone (acceptable; SSE reads from DB not FS).
-- `_predict_url` pre-computes public_url before publish so it can be embedded in feed XML;
-  publisher's returned URL overwrites (authoritative). No extra DB round-trip.
-- `_load_done_episodes` queries jobs table for all done episodes → passed to publish_and_update_feed
-  so feed.xml always has full history, not just current job.
-- TTS failure: `run_pipeline` re-raises; `worker.py._run_with_heartbeat` catches + calls `fail_job`.
-- Pause check: after extract, after normalize, after TTS — three cooperative pause points.
-- `pronunciation.json` added as empty scaffold (app reads it on startup if present).
-
-Files: audibleweb/core/pipeline.py (impl), audibleweb/worker.py (wired),
-audibleweb/pipeline/queue.py (helpers), audibleweb/app.py (worker + pronunciation wiring),
-audibleweb/migrations/004_file_size.sql (new), tests/test_pipeline.py (new, 6 tests),
-tests/test_worker.py (3 tests), tests/test_db.py (version 3→4), pronunciation.json (empty scaffold).
 
 ---
 

@@ -1,6 +1,7 @@
 import pytest
 
 from audibleweb.app import check_ffmpeg, create_app
+from audibleweb.db import get_connection, migrate
 
 
 def test_audio_route_serves_published_file(tmp_path):
@@ -94,3 +95,51 @@ def test_check_ffmpeg_present_ok(monkeypatch):
     monkeypatch.setattr("shutil.which", lambda _: "/usr/bin/ffmpeg")
 
     check_ffmpeg()  # must not raise
+
+
+def test_create_app_requeues_orphaned_jobs_on_boot(tmp_path):
+    import io
+    import wave
+
+    from audibleweb.config import AppConfig, PublisherConfig
+
+    class _FakeEngine:
+        name = "fake"
+        supports_blending = False
+
+        async def synthesize(self, text, voice, speed=1.0, **_):
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(24000)
+                w.writeframes(b"\x00\x00" * 24000)
+            return buf.getvalue()
+
+        async def list_voices(self):
+            return ["af_heart"]
+
+    db_path = tmp_path / "t.db"
+    conn = get_connection(db_path)
+    migrate(conn)
+    now = "2026-07-20T00:00:00+00:00"
+    conn.execute(
+        "INSERT INTO jobs (id, status, input_type, input_value, created_at, updated_at) "
+        "VALUES ('g', 'generating', 'raw_text', 'x', ?, ?)",
+        (now, now),
+    )
+    conn.commit()
+    conn.close()
+
+    create_app(
+        db_path=str(db_path),
+        start_worker=False,
+        config=AppConfig(publisher=PublisherConfig(type="local")),
+        tts_engine=_FakeEngine(),
+        plugins_dir=tmp_path,
+    )
+
+    conn = get_connection(db_path)
+    status = conn.execute("SELECT status FROM jobs WHERE id='g'").fetchone()["status"]
+    conn.close()
+    assert status == "queued"
