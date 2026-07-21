@@ -10,6 +10,33 @@ This file maintains context between autonomous iterations.
 <!-- This section is a rolling window - keep only the last 3 entries -->
 <!-- Move older entries to archive.md -->
 
+### Iteration: reader-h8j.4 [Self-Healing Worker] Watchdog thread + wiring (closed)
+NEW `audibleweb/watchdog.py` + `audibleweb/app.py` (start_worker block) + NEW
+`tests/test_watchdog.py` (3 tests). 350 total (+3). No new deps. EPIC reader-h8j DONE.
+
+Key decisions:
+- Followed plan docs/superpowers/plans/2026-07-20-self-healing-worker.md Task 4 verbatim (TDD).
+- `Watchdog(db_path, worker, data_dir, worker_factory, *, interval=60, stale_after=300)`
+  on own OS thread (daemon), NOT worker asyncio loop — a dead/blocked worker loop
+  must not disable recovery.
+- `_check`: gather stale in-flight jobs (heartbeat NULL or < now-stale_after). If none
+  AND worker.is_alive() → noop. Else requeue stale (reason="stale-heartbeat") + respawn
+  via factory. Old daemon thread abandoned (stuck/idle, can't claim, dies with process).
+- `_stale_job_ids` string-compares ISO heartbeat_at < cutoff — safe since all timestamps
+  are `datetime.now(UTC).isoformat()` (lexicographic == chronological for fixed-offset UTC).
+- Wired into create_app: extracted `_build_worker()` closure (captures db_path/config/
+  engine/pronunciation), used for BOTH initial worker + factory. atexit now registers
+  `watchdog.stop` (calls `worker.stop` internally) instead of worker.stop directly.
+- 3 tests use `_FakeWorker` (is_alive/start/started flag) + `_check(conn)` directly —
+  no real thread/sleep, deterministic. Covers: stale→requeue+respawn, dead-worker→respawn
+  (no stale), alive+fresh→noop.
+
+Roadblock: SAME 8 PRE-EXISTING format-dirty files (core/pipeline.py, kokoro.py, stitch.py,
+web/routes.py, test_kokoro/test_pipeline/test_publishers/test_web_ui). Not mine — my 3
+files format-clean. Left them (Single Focus). Future: `ruff format .` sweep needed.
+
+Files: audibleweb/watchdog.py (new), audibleweb/app.py (modified), tests/test_watchdog.py (new).
+
 ### Iteration: reader-h8j.3 [Self-Healing Worker] Startup-requeue wiring (closed)
 `audibleweb/app.py` boot block + `tests/test_app.py` (append). 1 new test (347 total). No new deps.
 
@@ -56,26 +83,6 @@ test_publishers/test_web_ui). Not mine — my 2 files pass. Left them (Single Fo
 Future: someone should `ruff format .` sweep those.
 
 Files: audibleweb/worker.py (modified), tests/test_worker.py (modified).
-
-### Iteration: reader-h8j.1 [Self-Healing Worker] Shared requeue helper (closed)
-`audibleweb/pipeline/queue.py` — added `IN_FLIGHT_STATUSES` tuple + `requeue_job` +
-`requeue_orphaned_jobs`. New `tests/test_queue.py` (2 tests). 344 total. No new deps.
-
-Key decisions:
-- Followed plan docs/superpowers/plans/2026-07-20-self-healing-worker.md Task 1 verbatim (TDD).
-- `requeue_job(conn, job_id, data_dir, *, reason)`: DELETE chunk rows, reset job to
-  queued (clear error/stage_detail/heartbeat_at/updated_at), then `cleanup_job_audio`
-  wipes WAVs. Uploads (`data_dir/uploads/<job_id>`) left intact — file/PDF re-extract.
-- `requeue_orphaned_jobs(conn, data_dir) -> int`: SELECT jobs IN in-flight statuses,
-  requeue each with reason="startup". Spares paused/done/failed/queued.
-- Chunk delete is explicit (not relying on FK cascade) since requeue keeps the job row.
-- Unblocks reader-h8j.3 (startup wiring) + reader-h8j.4 (watchdog) — both import these.
-
-Roadblock: `uv run ruff format --check .` flags 9 PRE-EXISTING unrelated files
-(test_kokoro/test_pipeline/test_publishers/test_web_ui etc). Not mine — my 2 files pass.
-Left them alone (Single Focus). Future iterations: someone should `ruff format .` sweep.
-
-Files: audibleweb/pipeline/queue.py (modified), tests/test_queue.py (new).
 
 ---
 

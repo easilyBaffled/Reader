@@ -18,6 +18,7 @@ from audibleweb.engines.kokoro import KokoroEngine
 from audibleweb.log import setup_logging
 from audibleweb.pipeline.queue import requeue_orphaned_jobs
 from audibleweb.plugins import PluginRegistry
+from audibleweb.watchdog import Watchdog
 from audibleweb.worker import Worker
 
 DEFAULT_DB_PATH = Path("data/audibleweb.db")
@@ -96,15 +97,23 @@ def create_app(
         pronunciation: dict[str, str] = {}
         if pronunciation_file.exists():
             pronunciation = _json.loads(pronunciation_file.read_text())
-        worker = Worker(
-            db_path,
-            config=config,
-            engine=app.extensions["tts_engine"],
-            pronunciation=pronunciation,
-        )
+
+        def _build_worker() -> Worker:
+            return Worker(
+                db_path,
+                config=config,
+                engine=app.extensions["tts_engine"],
+                pronunciation=pronunciation,
+            )
+
+        worker = _build_worker()
         worker.start()
         app.extensions["worker"] = worker
-        atexit.register(worker.stop)
+
+        watchdog = Watchdog(db_path, worker, db_path.parent, _build_worker)
+        watchdog.start()
+        app.extensions["watchdog"] = watchdog
+        atexit.register(watchdog.stop)
 
     return app
 

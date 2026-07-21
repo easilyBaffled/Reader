@@ -4,6 +4,24 @@ Older iteration entries moved out of progress.md's rolling window.
 
 ---
 
+### Iteration: reader-h8j.1 [Self-Healing Worker] Shared requeue helper (closed)
+`audibleweb/pipeline/queue.py` — added `IN_FLIGHT_STATUSES` tuple + `requeue_job` +
+`requeue_orphaned_jobs`. New `tests/test_queue.py` (2 tests). 344 total. No new deps.
+
+Key decisions:
+- Followed plan docs/superpowers/plans/2026-07-20-self-healing-worker.md Task 1 verbatim (TDD).
+- `requeue_job(conn, job_id, data_dir, *, reason)`: DELETE chunk rows, reset job to
+  queued (clear error/stage_detail/heartbeat_at/updated_at), then `cleanup_job_audio`
+  wipes WAVs. Uploads (`data_dir/uploads/<job_id>`) left intact — file/PDF re-extract.
+- `requeue_orphaned_jobs(conn, data_dir) -> int`: SELECT jobs IN in-flight statuses,
+  requeue each with reason="startup". Spares paused/done/failed/queued.
+- Chunk delete is explicit (not relying on FK cascade) since requeue keeps the job row.
+- Unblocks reader-h8j.3 (startup wiring) + reader-h8j.4 (watchdog) — both import these.
+
+Files: audibleweb/pipeline/queue.py (modified), tests/test_queue.py (new).
+
+---
+
 ### Iteration: reader-8f2.11 [build-1c] SSE progress stream (closed)
 New `audibleweb/api/sse.py` blueprint. 7 new tests (261 total). No new deps.
 
