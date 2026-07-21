@@ -10,6 +10,26 @@ This file maintains context between autonomous iterations.
 <!-- This section is a rolling window - keep only the last 3 entries -->
 <!-- Move older entries to archive.md -->
 
+### Iteration: reader-h8j.1 [Self-Healing Worker] Shared requeue helper (closed)
+`audibleweb/pipeline/queue.py` — added `IN_FLIGHT_STATUSES` tuple + `requeue_job` +
+`requeue_orphaned_jobs`. New `tests/test_queue.py` (2 tests). 344 total. No new deps.
+
+Key decisions:
+- Followed plan docs/superpowers/plans/2026-07-20-self-healing-worker.md Task 1 verbatim (TDD).
+- `requeue_job(conn, job_id, data_dir, *, reason)`: DELETE chunk rows, reset job to
+  queued (clear error/stage_detail/heartbeat_at/updated_at), then `cleanup_job_audio`
+  wipes WAVs. Uploads (`data_dir/uploads/<job_id>`) left intact — file/PDF re-extract.
+- `requeue_orphaned_jobs(conn, data_dir) -> int`: SELECT jobs IN in-flight statuses,
+  requeue each with reason="startup". Spares paused/done/failed/queued.
+- Chunk delete is explicit (not relying on FK cascade) since requeue keeps the job row.
+- Unblocks reader-h8j.3 (startup wiring) + reader-h8j.4 (watchdog) — both import these.
+
+Roadblock: `uv run ruff format --check .` flags 9 PRE-EXISTING unrelated files
+(test_kokoro/test_pipeline/test_publishers/test_web_ui etc). Not mine — my 2 files pass.
+Left them alone (Single Focus). Future iterations: someone should `ruff format .` sweep.
+
+Files: audibleweb/pipeline/queue.py (modified), tests/test_queue.py (new).
+
 ### Iteration: reader-8f2.10 [build-9] Wire pipeline/queue.py end-to-end (closed)
 `audibleweb/core/pipeline.py` — full pipeline (extract→clean→normalize→chunk→TTS→stitch→publish).
 `audibleweb/pipeline/queue.py` — job_audio_dir, cleanup_job_audio, fail_job helpers.
@@ -59,33 +79,6 @@ Key decisions:
 Files: audibleweb/api/sse.py (new), audibleweb/app.py (+sse_bp import+register),
 audibleweb/web/templates/partials/queue.html (+SSE JS on active card),
 tests/test_sse.py (new, 7 tests).
-
-### Iteration: reader-8f2.8 [build-1b] Web UI: Jinja templates + DESIGN.md tokens (closed)
-New `audibleweb/web/` blueprint + `audibleweb/static/css/`. 25 new tests (254 total). No new deps.
-
-Key decisions:
-- Static files go in `audibleweb/static/css/` (app-level static), NOT a blueprint static
-  folder. Blueprint `static_url_path='/static'` conflicts with Flask app-level `/static`
-  route (app-level wins); app-level static dir resolves to `audibleweb/static/` correctly.
-- `audibleweb/web/routes.py` = Blueprint("web") with `template_folder="templates"` only.
-  Routes: `GET /` (index, Queue default), `GET /tab/<name>` (HTMX swap target, 4 tabs),
-  `POST /web/jobs` (form → create job → return Queue partial).
-- Jinja macros in `templates/macros.html`: `icon(name)` (13 Lucide SVG paths inline) +
-  `status_badge(status)` (pill with color + icon by status). Used via `{% from %}` import.
-- HTMX tab switching: `hx-get="/tab/{name}"` + `hx-target="#main-content"` on each tab
-  link. Tab active state updated via `htmx:afterSettle` listener in base.html — tiny
-  inline script, not a framework.
-- Drag-drop overlay: full-page, JS dragenter/dragleave/drop handlers in base.html.
-  `dragDepth` counter handles nested drag events correctly. Calls `htmx.ajax` for file drop.
-- `_job_to_dict` imported from `api/routes.py` — web routes reuse API's stall-detection
-  logic without duplicating it.
-
-Files: audibleweb/web/__init__.py (new), audibleweb/web/routes.py (new),
-audibleweb/web/templates/base.html, index.html, macros.html,
-partials/queue.html, partials/inbox.html, partials/feed.html, partials/settings.html (all new),
-audibleweb/static/css/tokens.css (new, exact from DESIGN.md sec1),
-audibleweb/static/css/app.css (new), audibleweb/app.py (register web_bp),
-tests/test_web_ui.py (new, 25 tests).
 
 ---
 
