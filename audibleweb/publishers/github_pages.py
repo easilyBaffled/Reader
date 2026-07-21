@@ -16,7 +16,9 @@ here.
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
@@ -26,6 +28,48 @@ from audibleweb.publishers.base import Episode, episode_slug
 
 class GitHubPagesPublisherError(Exception):
     """Raised when a git operation fails (docs/design.md sec 9)."""
+
+
+class GitHubAuthError(GitHubPagesPublisherError):
+    """Raised when git fails because the GITHUB_PAT is bad/expired/unscoped.
+
+    Its message is user-facing: it surfaces verbatim as the job error so the
+    user is told exactly how to rotate the token.
+    """
+
+
+# stderr fragments (lowercased) that mean "the token, not the network, failed".
+_AUTH_MARKERS = (
+    "authentication failed",
+    "could not read username",
+    "could not read password",
+    "invalid username or password",
+    "terminal prompts disabled",
+    "http 403",
+    "error: 403",
+    "permission to",
+    "repository not found",
+)
+
+
+def _is_auth_failure(stderr: str) -> bool:
+    low = stderr.lower()
+    return any(marker in low for marker in _AUTH_MARKERS)
+
+
+def _auth_help(repo: str) -> str:
+    return (
+        f"GitHub authentication failed for {repo}. Your GITHUB_PAT is likely "
+        "missing, expired, or lacks write access to this repository.\n"
+        "\n"
+        "How to fix:\n"
+        "  1. Create a new token at https://github.com/settings/tokens\n"
+        f"     - Fine-grained: grant 'Contents: Read and write' on {repo}\n"
+        "     - Classic: check the 'repo' scope\n"
+        "  2. Set it in .env at the project root:\n"
+        "       GITHUB_PAT=github_pat_xxxxxxxx\n"
+        "  3. Restart AudibleWeb, then requeue this job."
+    )
 
 
 class GitHubPagesPublisher:
@@ -42,16 +86,24 @@ class GitHubPagesPublisher:
         max_episodes: int = 0,
         max_size_mb: int = 0,
         on_progress: Callable[[str], None] | None = None,
+        git_timeout: float = 120.0,
     ):
         self.repo = repo
         self.token = token
         self.work_dir = Path(work_dir)
         self.branch = branch
         self.feed_config = feed_config
-        self._remote_url = remote_url or f"https://{token}@github.com/{repo}.git"
+        # Keep the token OUT of the remote URL (and therefore out of argv / the
+        # cloned .git/config, both world-readable via `ps`). It is fed to git at
+        # call time through GIT_ASKPASS + an env var instead. An explicit
+        # remote_url (e.g. file:// in tests) opts out of askpass entirely.
+        self._remote_url = remote_url or f"https://github.com/{repo}.git"
+        self._use_askpass = remote_url is None and bool(token)
+        self._askpass_path: Path | None = None
         self.max_episodes = max_episodes
         self.max_size_mb = max_size_mb
         self._on_progress = on_progress
+        self.git_timeout = git_timeout
         owner, _, name = repo.partition("/")
         self.pages_base_url = f"https://{owner}.github.io/{name}"
 
@@ -161,19 +213,73 @@ class GitHubPagesPublisher:
         self._report(f"Pushing to {self.repo}")
         await self._run_git("push", "--force", "origin", self.branch)
 
-    async def _run_git(self, *args: str) -> str:
+    async def verify_credentials(self) -> None:
+        """Fail fast if the PAT can't reach the repo — call before the pipeline
+        runs so a bad token is reported before any audio is generated.
+
+        Raises GitHubAuthError (with fix instructions) on auth failure, or
+        GitHubPagesPublisherError on other git failures (e.g. network).
+        """
+        if not self._use_askpass:
+            return
+        # ls-remote needs no working clone, only a directory to run in.
+        self.work_dir.parent.mkdir(parents=True, exist_ok=True)
+        await self._run_git(
+            "ls-remote", "--heads", self._remote_url, self.branch,
+            cwd=self.work_dir.parent,
+        )
+
+    def _ensure_askpass(self) -> None:
+        """Lazily write the GIT_ASKPASS helper. The script holds NO secret — it
+        echoes the token from the GIT_ASKPASS_TOKEN env var set per git call."""
+        if self._askpass_path is not None:
+            return
+        fd, path = tempfile.mkstemp(prefix="audibleweb-askpass-", suffix=".sh")
+        os.write(
+            fd,
+            b'#!/bin/sh\n'
+            b'case "$1" in\n'
+            b'  Username*) printf "x-access-token" ;;\n'
+            b'  *) printf "%s" "$GIT_ASKPASS_TOKEN" ;;\n'
+            b'esac\n',
+        )
+        os.close(fd)
+        os.chmod(path, 0o700)
+        self._askpass_path = Path(path)
+
+    async def _run_git(self, *args: str, cwd: Path | None = None) -> str:
+        # Never let git block on interactive input: no controlling tty for a
+        # credential/passphrase prompt, and no stdin to read from.
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+        if self._use_askpass:
+            # Token supplied via env (owner-only), never argv (world-readable).
+            self._ensure_askpass()
+            env["GIT_ASKPASS"] = str(self._askpass_path)
+            env["GIT_ASKPASS_TOKEN"] = self.token
         proc = await asyncio.create_subprocess_exec(
             "git",
             *args,
-            cwd=self.work_dir,
+            cwd=cwd or self.work_dir,
+            stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env=env,
         )
-        stdout, stderr = await proc.communicate()
-        if proc.returncode != 0:
-            raise GitHubPagesPublisherError(
-                f"git {args[0]} failed: {self._redact(stderr.decode().strip())}"
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=self.git_timeout
             )
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            raise GitHubPagesPublisherError(
+                f"git {args[0]} timed out after {self.git_timeout:.0f}s"
+            ) from None
+        if proc.returncode != 0:
+            detail = self._redact(stderr.decode().strip())
+            if _is_auth_failure(detail):
+                raise GitHubAuthError(_auth_help(self.repo)) from None
+            raise GitHubPagesPublisherError(f"git {args[0]} failed: {detail}")
         return stdout.decode()
 
     def _redact(self, text: str) -> str:

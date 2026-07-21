@@ -7,8 +7,10 @@ import pytest
 from audibleweb.core.feed import FeedConfig, validate_feed
 from audibleweb.publishers.base import Episode, episode_slug
 from audibleweb.publishers.github_pages import (
+    GitHubAuthError,
     GitHubPagesPublisher,
     GitHubPagesPublisherError,
+    _is_auth_failure,
 )
 from audibleweb.publishers.local import LocalPublisher
 
@@ -204,16 +206,24 @@ def test_pages_base_url_derived_from_repo(tmp_path, bare_repo):
     assert publisher.pages_base_url == "https://alice.github.io/her-feed"
 
 
-def test_remote_url_embeds_token_when_not_overridden(tmp_path):
-    """Production code never passes remote_url -- this is the real path it takes."""
+def test_remote_url_keeps_token_out_of_argv(tmp_path):
+    """Production code never passes remote_url -- this is the real path it takes.
+
+    The token must NOT be embedded in the remote URL: the URL lands in argv and
+    in the cloned .git/config, both readable by any local user via `ps`. Auth is
+    instead delivered via GIT_ASKPASS at call time.
+    """
+    token = "my-test-token"
     publisher = GitHubPagesPublisher(
         repo="testuser/testrepo",
-        token="my-test-token",
+        token=token,
         work_dir=tmp_path / "clone",
         feed_config=FEED_CONFIG,
     )
 
-    assert publisher._remote_url == "https://my-test-token@github.com/testuser/testrepo.git"
+    assert publisher._remote_url == "https://github.com/testuser/testrepo.git"
+    assert token not in publisher._remote_url
+    assert publisher._use_askpass is True
 
 
 # --- atomic publish_and_update_feed -------------------------------------------
@@ -407,3 +417,114 @@ def test_size_check_rejects_before_push(tmp_path, bare_repo):
 
     with pytest.raises(subprocess.CalledProcessError):
         _show(bare_repo, "audio/2026-06-13-article-title.mp3")
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "remote: Support for password authentication was removed.\nfatal: Authentication failed for 'https://github.com/x/y.git/'",
+        "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
+        "remote: Permission to x/y.git denied to someuser.",
+        "remote: Invalid username or password.",
+        "error: 403 while accessing https://github.com/x/y.git",
+        "remote: Repository not found.",
+    ],
+)
+def test_is_auth_failure_matches_github_auth_errors(stderr):
+    assert _is_auth_failure(stderr) is True
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "fatal: unable to access 'https://github.com/x/y.git': Could not resolve host",
+        "fatal: repository '/nonexistent-path' does not exist",
+        "error: failed to push some refs",
+    ],
+)
+def test_is_auth_failure_ignores_non_auth_errors(stderr):
+    assert _is_auth_failure(stderr) is False
+
+
+def test_auth_failure_raises_actionable_error(tmp_path, bare_repo, monkeypatch):
+    """A git auth failure surfaces as GitHubAuthError whose message tells the
+    user how to rotate the PAT -- this message becomes the job error in the UI."""
+    publisher = GitHubPagesPublisher(
+        repo="testuser/testrepo",
+        token="secrettoken",
+        work_dir=tmp_path / "clone",
+        remote_url=str(bare_repo),
+        feed_config=FEED_CONFIG,
+    )
+
+    class FakeProc:
+        returncode = 128
+
+        async def communicate(self):
+            return (b"", b"fatal: Authentication failed for 'https://github.com/x/y'")
+
+    async def fake_exec(*args, **kwargs):
+        return FakeProc()
+
+    monkeypatch.setattr(
+        "audibleweb.publishers.github_pages.asyncio.create_subprocess_exec",
+        fake_exec,
+    )
+
+    with pytest.raises(GitHubAuthError) as exc:
+        run(publisher._run_git("push"))
+    msg = str(exc.value)
+    assert "testuser/testrepo" in msg
+    assert "github.com/settings/tokens" in msg
+    assert "GITHUB_PAT" in msg
+
+
+def test_verify_credentials_noop_without_askpass(tmp_path, bare_repo):
+    """Explicit remote_url (tests, local mirrors) skips the credential probe."""
+    publisher = GitHubPagesPublisher(
+        repo="testuser/testrepo",
+        token="secrettoken",
+        work_dir=tmp_path / "clone",
+        remote_url=str(bare_repo),
+        feed_config=FEED_CONFIG,
+    )
+    assert publisher._use_askpass is False
+    run(publisher.verify_credentials())  # must not raise, no network
+
+
+def test_run_git_times_out_and_kills_process(tmp_path, bare_repo, monkeypatch):
+    """A stalled git call is killed and raises rather than hanging forever."""
+    publisher = GitHubPagesPublisher(
+        repo="testuser/testrepo",
+        token="secrettoken",
+        work_dir=tmp_path / "clone",
+        remote_url=str(bare_repo),
+        feed_config=FEED_CONFIG,
+        git_timeout=0.05,
+    )
+
+    killed = {"called": False}
+
+    class HangingProc:
+        returncode = None
+
+        async def communicate(self):
+            await asyncio.sleep(10)
+
+        def kill(self):
+            killed["called"] = True
+
+        async def wait(self):
+            return 0
+
+    async def fake_exec(*args, **kwargs):
+        return HangingProc()
+
+    monkeypatch.setattr(
+        "audibleweb.publishers.github_pages.asyncio.create_subprocess_exec",
+        fake_exec,
+    )
+
+    with pytest.raises(GitHubPagesPublisherError, match="timed out"):
+        run(publisher._run_git("push"))
+    assert killed["called"] is True

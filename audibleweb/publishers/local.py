@@ -32,6 +32,10 @@ class LocalPublisher:
         (self.data_dir / "feed.xml").write_text(xml, encoding="utf-8")
         return f"{self.base_url}/feed.xml"
 
+    async def verify_credentials(self) -> None:
+        """Local publishing needs no credentials."""
+        return None
+
     async def publish_and_update_feed(
         self,
         episode: Episode,
