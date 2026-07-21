@@ -10,6 +10,32 @@ This file maintains context between autonomous iterations.
 <!-- This section is a rolling window - keep only the last 3 entries -->
 <!-- Move older entries to archive.md -->
 
+### Iteration: reader-h8j.2 [Self-Healing Worker] Crash-proof worker loop + is_alive() (closed)
+`audibleweb/worker.py` + `tests/test_worker.py` (append). 2 new tests (346 total). No new deps.
+
+Key decisions:
+- Followed plan docs/superpowers/plans/2026-07-20-self-healing-worker.md Task 2 verbatim (TDD).
+- `Worker.is_alive() -> bool`: `self._thread is not None and self._thread.is_alive()`.
+  Watchdog (reader-h8j.4) consumes this to detect a dead/wedged worker thread.
+- Isolated `fail_job` in `_run_with_heartbeat`'s `except Exception`: nested try so a
+  failing fail_job (e.g. sqlite "database is locked") is logged, not re-raised — the
+  heartbeat/pipeline error path can never kill the loop.
+- Crash-proofed `_main` poll loop: wrapped each iteration body in `try/except Exception`
+  → log + `asyncio.sleep(poll_interval)` + continue. One bad job (RSS poll, claim,
+  run) no longer tears down the worker thread. `_stop_event`/graceful shutdown intact
+  (outer `while not self._stop_event.is_set()` unchanged, `finally: conn.close()` kept).
+- Test `test_worker_loop_survives_failing_fail_job`: monkeypatches run_pipeline (raises)
+  AND fail_job (raises) → job stays 'queued', re-claimed each poll; asserts is_alive True
+  and seen>=2. Proves no single job kills the thread.
+- Unblocks reader-h8j.4 (watchdog thread + wiring).
+
+Roadblock: `ruff format --check .` still flags same 9 PRE-EXISTING unrelated files
+(app.py/core/pipeline.py/kokoro.py/stitch.py/web/routes.py/test_kokoro/test_pipeline/
+test_publishers/test_web_ui). Not mine — my 2 files pass. Left them (Single Focus).
+Future: someone should `ruff format .` sweep those.
+
+Files: audibleweb/worker.py (modified), tests/test_worker.py (modified).
+
 ### Iteration: reader-h8j.1 [Self-Healing Worker] Shared requeue helper (closed)
 `audibleweb/pipeline/queue.py` — added `IN_FLIGHT_STATUSES` tuple + `requeue_job` +
 `requeue_orphaned_jobs`. New `tests/test_queue.py` (2 tests). 344 total. No new deps.
@@ -53,32 +79,6 @@ Files: audibleweb/core/pipeline.py (impl), audibleweb/worker.py (wired),
 audibleweb/pipeline/queue.py (helpers), audibleweb/app.py (worker + pronunciation wiring),
 audibleweb/migrations/004_file_size.sql (new), tests/test_pipeline.py (new, 6 tests),
 tests/test_worker.py (3 tests), tests/test_db.py (version 3→4), pronunciation.json (empty scaffold).
-
-### Iteration: reader-8f2.11 [build-1c] SSE progress stream (closed)
-New `audibleweb/api/sse.py` blueprint. 7 new tests (261 total). No new deps.
-
-Key decisions:
-- `sse_bp` registered at `/api/jobs` with route `/<job_id>/stream` (GET).
-  Separate blueprint from `api_bp` to keep routes.py focused.
-- Sync Flask generator via `stream_with_context` + `time.sleep(1)` polling SQLite.
-  No async, no shared in-process state — matches D13 (Flask stays sync).
-- Event payload: `{id, status, title, error, chunks_done, chunks_total}`. Only
-  `chunks_done`/`chunks_total` are non-zero when `status=="generating"` (queried
-  from `chunks` table via COUNT/SUM). Zero for all other stages.
-- Generator terminates on `done`/`failed` (terminal set). Unknown job_id emits
-  `{error: "job not found", id: ...}` and returns immediately.
-- Queue tab JS: inline `<script>` in `queue.html` active-job card. `EventSource`
-  opens on card render, updates progress-fill width + label text on each message.
-  On terminal state: `es.close()` + `htmx.ajax` to reload `/tab/queue`.
-- Progress pct formula: extracting=10, normalizing=30, generating=30+60*(done/total),
-  publishing=90. Hard-coded stage map — simple enough, avoids DB writes.
-- Tests: Flask test client reads full SSE body synchronously (generator exhausts
-  when terminal). Non-terminal (generating) jobs tested via `_progress()` direct
-  call (snapshot) to avoid infinite loop in test client.
-
-Files: audibleweb/api/sse.py (new), audibleweb/app.py (+sse_bp import+register),
-audibleweb/web/templates/partials/queue.html (+SSE JS on active card),
-tests/test_sse.py (new, 7 tests).
 
 ---
 

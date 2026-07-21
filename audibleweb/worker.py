@@ -71,6 +71,9 @@ class Worker:
         if self._thread is not None:
             self._thread.join()
 
+    def is_alive(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
     async def _maybe_poll_rss(
         self, conn: sqlite3.Connection, config: AppConfig
     ) -> None:
@@ -106,24 +109,28 @@ class Worker:
 
         try:
             while not self._stop_event.is_set():
-                await self._maybe_poll_rss(conn, config)
-                job_id = _claim_next_job(conn)
-                if job_id is not None:
-                    await _run_with_heartbeat(
-                        conn,
-                        job_id,
-                        data_dir,
-                        config=config,
-                        engine=engine,
-                        pronunciation=self._pronunciation,
-                    )
-                    continue
                 try:
-                    await asyncio.wait_for(
-                        self._stop_event.wait(), timeout=self.poll_interval
-                    )
-                except TimeoutError:
-                    pass
+                    await self._maybe_poll_rss(conn, config)
+                    job_id = _claim_next_job(conn)
+                    if job_id is not None:
+                        await _run_with_heartbeat(
+                            conn,
+                            job_id,
+                            data_dir,
+                            config=config,
+                            engine=engine,
+                            pronunciation=self._pronunciation,
+                        )
+                        continue
+                    try:
+                        await asyncio.wait_for(
+                            self._stop_event.wait(), timeout=self.poll_interval
+                        )
+                    except TimeoutError:
+                        pass
+                except Exception:
+                    logger.exception("worker iteration failed; continuing")
+                    await asyncio.sleep(self.poll_interval)
         finally:
             conn.close()
 
@@ -163,7 +170,10 @@ async def _run_with_heartbeat(
         logger.info("job paused")
     except Exception as exc:
         logger.exception("job failed")
-        fail_job(conn, job_id, str(exc), data_dir)
+        try:
+            fail_job(conn, job_id, str(exc), data_dir)
+        except Exception:
+            logger.exception("fail_job itself failed for job %s", job_id)
     finally:
         set_job_id(None)
 

@@ -1,5 +1,6 @@
 import asyncio
 import io
+import sqlite3
 import time
 import wave
 
@@ -210,6 +211,67 @@ def test_fail_job_removes_chunk_dir(tmp_path):
     ).fetchone()
     assert row["status"] == "failed"
     assert row["error"] == "synthesis error"
+
+
+def test_worker_exposes_is_alive(tmp_path):
+    db_path = tmp_path / "test.db"
+    conn = get_connection(db_path)
+    migrate(conn)
+    conn.close()
+
+    worker = Worker(
+        db_path,
+        poll_interval=0.05,
+        config=_make_config(tmp_path),
+        engine=_FakeEngine(),
+    )
+    assert worker.is_alive() is False
+    worker.start()
+    try:
+        assert worker.is_alive() is True
+    finally:
+        worker.stop()
+    assert worker.is_alive() is False
+
+
+def test_worker_loop_survives_failing_fail_job(tmp_path, monkeypatch):
+    import audibleweb.worker as worker_module
+
+    db_path = tmp_path / "test.db"
+    conn = get_connection(db_path)
+    migrate(conn)
+    _insert_job(conn, "job-1")
+    conn.close()
+
+    seen = []
+
+    async def boom_pipeline(conn, job_id, **kwargs):
+        seen.append(job_id)
+        raise RuntimeError("pipeline boom")
+
+    def boom_fail(conn, job_id, error, data_dir):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(worker_module, "run_pipeline", boom_pipeline)
+    monkeypatch.setattr(worker_module, "fail_job", boom_fail)
+
+    worker = Worker(
+        db_path,
+        poll_interval=0.05,
+        config=_make_config(tmp_path),
+        engine=_FakeEngine(),
+    )
+    worker.start()
+    try:
+        deadline = time.monotonic() + 5
+        while len(seen) < 3 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        # Loop kept polling despite every fail_job raising: thread still alive,
+        # job-1 re-attempted repeatedly (it never leaves 'queued').
+        assert worker.is_alive() is True
+        assert len(seen) >= 2
+    finally:
+        worker.stop()
 
 
 def test_maybe_poll_rss_skips_when_not_due(tmp_path, monkeypatch):

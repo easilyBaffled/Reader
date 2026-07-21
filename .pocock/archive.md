@@ -4,6 +4,32 @@ Older iteration entries moved out of progress.md's rolling window.
 
 ---
 
+### Iteration: reader-8f2.11 [build-1c] SSE progress stream (closed)
+New `audibleweb/api/sse.py` blueprint. 7 new tests (261 total). No new deps.
+
+Key decisions:
+- `sse_bp` registered at `/api/jobs` with route `/<job_id>/stream` (GET).
+  Separate blueprint from `api_bp` to keep routes.py focused.
+- Sync Flask generator via `stream_with_context` + `time.sleep(1)` polling SQLite.
+  No async, no shared in-process state — matches D13 (Flask stays sync).
+- Event payload: `{id, status, title, error, chunks_done, chunks_total}`. Only
+  `chunks_done`/`chunks_total` are non-zero when `status=="generating"` (queried
+  from `chunks` table via COUNT/SUM). Zero for all other stages.
+- Generator terminates on `done`/`failed` (terminal set). Unknown job_id emits
+  `{error: "job not found", id: ...}` and returns immediately.
+- Queue tab JS: inline `<script>` in `queue.html` active-job card. `EventSource`
+  opens on card render, updates progress-fill width + label text on each message.
+  On terminal state: `es.close()` + `htmx.ajax` to reload `/tab/queue`.
+- Progress pct formula: extracting=10, normalizing=30, generating=30+60*(done/total),
+  publishing=90. Hard-coded stage map — simple enough, avoids DB writes.
+- Tests: Flask test client reads full SSE body synchronously (generator exhausts
+  when terminal). Non-terminal (generating) jobs tested via `_progress()` direct
+  call (snapshot) to avoid infinite loop in test client.
+
+Files: audibleweb/api/sse.py (new), audibleweb/app.py (+sse_bp import+register),
+audibleweb/web/templates/partials/queue.html (+SSE JS on active card),
+tests/test_sse.py (new, 7 tests).
+
 ### Iteration: reader-8f2.8 [build-1b] Web UI: Jinja templates + DESIGN.md tokens (closed)
 New `audibleweb/web/` blueprint + `audibleweb/static/css/`. 25 new tests (254 total). No new deps.
 
