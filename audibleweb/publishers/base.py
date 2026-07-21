@@ -29,6 +29,15 @@ class Publisher(Protocol):
 
     async def update_feed(self, episodes: list[Episode]) -> str: ...  # returns feed URL
 
+    async def verify_credentials(self) -> None:
+        """Preflight check that publishing will be able to authenticate.
+
+        Called before the pipeline spends time on TTS. Default is a no-op
+        (LocalPublisher needs no credentials); GitHubPagesPublisher overrides
+        it to probe the remote and raise a user-facing error on a bad PAT.
+        """
+        return None
+
     async def publish_and_update_feed(
         self,
         episode: Episode,

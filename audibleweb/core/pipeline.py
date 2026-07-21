@@ -55,6 +55,11 @@ async def run_pipeline(
     voice = voice_cfg.get("voice") or config.voice.default
     speed = float(voice_cfg.get("speed") or config.voice.speed)
 
+    # --- Stage 0: preflight — verify publish credentials before any TTS work.
+    # A bad/expired GITHUB_PAT should fail the job immediately with fix
+    # instructions, not after minutes of extraction + synthesis.
+    await _build_publisher(config, data_dir).verify_credentials()
+
     # --- Stage 1: extracting ---
     _set_status(conn, job_id, "extracting")
     _log_event(
