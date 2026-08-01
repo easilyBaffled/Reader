@@ -138,6 +138,7 @@ async def run_pipeline(
         duration_sec=duration,
         source_url=article.source_url,
         file_size_bytes=file_size,
+        word_count=article.word_count,
     )
 
     publisher = _build_publisher(
@@ -363,7 +364,8 @@ def _build_publisher(
 
 def _load_done_episodes(conn: sqlite3.Connection) -> list[Episode]:
     rows = conn.execute(
-        "SELECT title, created_at, audio_duration_sec, source_url, public_url, file_size_bytes "
+        "SELECT title, created_at, audio_duration_sec, source_url, public_url, "
+        "file_size_bytes, word_count "
         "FROM jobs WHERE status='done' AND public_url IS NOT NULL AND public_url != '' "
         "ORDER BY created_at DESC"
     ).fetchall()
@@ -381,6 +383,7 @@ def _load_done_episodes(conn: sqlite3.Connection) -> list[Episode]:
                 source_url=row["source_url"],
                 public_url=row["public_url"],
                 file_size_bytes=row["file_size_bytes"] or 0,
+                word_count=row["word_count"] or 0,
             )
         )
     return episodes
