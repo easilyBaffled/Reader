@@ -20,6 +20,15 @@ uv run audibleweb
 
 Open http://localhost:5000
 
+On startup AudibleWeb also prints a LAN URL (e.g. `http://192.168.1.42:5000`) and,
+on macOS, a friendlier `http://<hostname>.local:5000` address — either works from
+any device on the same WiFi. To set a memorable hostname (e.g. `reader.local`
+instead of your Mac's default name), run:
+
+```bash
+./scripts/set-hostname.sh reader
+```
+
 ## Requirements
 
 - Python 3.12+
