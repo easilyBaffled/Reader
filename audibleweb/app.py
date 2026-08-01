@@ -3,6 +3,8 @@
 import atexit
 import os
 import shutil
+import socket
+import subprocess
 import sys
 from pathlib import Path
 
@@ -118,6 +120,35 @@ def create_app(
     return app
 
 
+def _lan_ip() -> str:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("8.8.8.8", 80))  # no packet actually sent; just picks the outbound interface
+        return s.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def _mdns_hostname() -> str | None:
+    """This machine's Bonjour/mDNS name (e.g. 'reader'), or None if
+    unavailable -- non-macOS, scutil missing, or lookup failed. Cosmetic
+    banner info only; never raises, never blocks startup."""
+    if shutil.which("scutil") is None:
+        return None
+    try:
+        result = subprocess.run(
+            ["scutil", "--get", "LocalHostName"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+        return result.stdout.strip() or None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
 def check_ffmpeg() -> None:
     """Exit with a clear error if ffmpeg isn't on PATH (required for audio stitching)."""
     if shutil.which("ffmpeg") is None:
@@ -140,12 +171,25 @@ def main() -> None:
     # corrupting chunk writes) until the next reload silently orphans it.
     start_worker = os.environ.get("WERKZEUG_RUN_MAIN") == "true"
     app = create_app(config=config, start_worker=start_worker)
+    if start_worker:
+        banner = [
+            "AudibleWeb running:",
+            f"  http://localhost:{config.server.port}",
+            f"  http://{_lan_ip()}:{config.server.port}  (same WiFi)",
+        ]
+        mdns_name = _mdns_hostname()
+        if mdns_name:
+            banner.append(
+                f"  http://{mdns_name}.local:{config.server.port}  "
+                f"(same WiFi, this Mac's name)"
+            )
+        print("\n".join(banner), flush=True)
     # threaded=True: the Queue tab holds open an SSE connection
     # (/api/jobs/<id>/stream) for as long as a job is active. Without this,
     # Werkzeug's dev server handles one connection at a time, so that single
     # open tab blocks every other request -- including job creation -- until
     # the job finishes.
-    app.run(debug=True, threaded=True)
+    app.run(host=config.server.host, port=config.server.port, debug=True, threaded=True)
 
 
 if __name__ == "__main__":
