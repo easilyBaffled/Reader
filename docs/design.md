@@ -281,7 +281,7 @@ queued -> extracting -> normalizing -> generating -> publishing -> done
       <pubDate>Fri, 13 Jun 2026 10:00:00 GMT</pubDate>
       <itunes:duration>1845</itunes:duration>
       <link>https://original-article-url.com</link>
-      <description>Source: original-article-url.com</description>
+      <description>Source: <a href="https://original-article-url.com">original-article-url.com</a> - ~6 min read</description>
     </item>
   </channel>
 </rss>

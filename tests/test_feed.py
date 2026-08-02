@@ -20,7 +20,10 @@ CONFIG = FeedConfig(
 
 
 def _episode(
-    title="Article Title", published=None, source_url="https://example.com/article"
+    title="Article Title",
+    published=None,
+    source_url="https://example.com/article",
+    word_count=1200,
 ):
     return Episode(
         title=title,
@@ -29,6 +32,7 @@ def _episode(
         source_url=source_url,
         public_url="https://username.github.io/audibleweb/audio/2026-06-13-article-title.mp3",
         file_size_bytes=12345,
+        word_count=word_count,
     )
 
 
@@ -63,7 +67,9 @@ def test_generate_feed_item_fields_match_episode():
     assert item.find("pubDate").text == "Sat, 13 Jun 2026 10:00:00 GMT"
     assert item.find(ITUNES + "duration").text == "1845"
     assert item.find("link").text == episode.source_url
-    assert item.find("description").text == f"Source: {episode.source_url}"
+    assert item.find("description").text == (
+        'Source: <a href="https://example.com/article">example.com</a> - ~6 min read'
+    )
 
 
 def test_generate_feed_orders_episodes_newest_first():
@@ -76,13 +82,42 @@ def test_generate_feed_orders_episodes_newest_first():
     assert titles == ["Newer", "Older"]
 
 
-def test_generate_feed_without_source_url_uses_title_as_description():
+def test_generate_feed_without_source_url_shows_reading_time():
     episode = _episode(source_url=None)
     root = ET.fromstring(generate_feed([episode], CONFIG))
     item = root.find("channel").find("item")
 
     assert item.find("link") is None
+    assert item.find("description").text == f"{episode.title} - ~6 min read"
+
+
+def test_generate_feed_without_source_url_or_word_count_uses_title_only():
+    episode = _episode(source_url=None, word_count=0)
+    root = ET.fromstring(generate_feed([episode], CONFIG))
+    item = root.find("channel").find("item")
+
+    assert item.find("link") is None
     assert item.find("description").text == episode.title
+
+
+def test_generate_feed_reading_time_floors_at_one_minute():
+    episode = _episode(word_count=50)
+    root = ET.fromstring(generate_feed([episode], CONFIG))
+    item = root.find("channel").find("item")
+
+    assert item.find("description").text == (
+        'Source: <a href="https://example.com/article">example.com</a> - ~1 min read'
+    )
+
+
+def test_generate_feed_strips_www_prefix_from_domain():
+    episode = _episode(source_url="https://www.example.com/x")
+    root = ET.fromstring(generate_feed([episode], CONFIG))
+    item = root.find("channel").find("item")
+
+    assert item.find("description").text == (
+        'Source: <a href="https://www.example.com/x">example.com</a> - ~6 min read'
+    )
 
 
 def test_generate_feed_includes_image_when_configured():

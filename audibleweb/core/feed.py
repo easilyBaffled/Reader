@@ -6,10 +6,11 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from email.utils import format_datetime
 
-from audibleweb.publishers.base import Episode
+from audibleweb.publishers.base import Episode, site_name
 
 ITUNES_NS = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 ITUNES = "{" + ITUNES_NS + "}"
+WORDS_PER_MINUTE = 200
 
 ET.register_namespace("itunes", ITUNES_NS)
 
@@ -37,6 +38,11 @@ class FeedConfig:
     description: str
     author: str = "AudibleWeb"
     image: str | None = None
+
+
+def _reading_minutes(word_count: int) -> int:
+    """Estimated reading time in whole minutes, floored at 1 (docs/design.md sec 6)."""
+    return max(1, round(word_count / WORDS_PER_MINUTE))
 
 
 def generate_feed(episodes: list[Episode], config: FeedConfig) -> str:
@@ -69,7 +75,16 @@ def generate_feed(episodes: list[Episode], config: FeedConfig) -> str:
         ET.SubElement(item, ITUNES + "duration").text = str(int(episode.duration_sec))
         if episode.source_url:
             ET.SubElement(item, "link").text = episode.source_url
-            ET.SubElement(item, "description").text = f"Source: {episode.source_url}"
+            domain = site_name(episode.source_url)
+            minutes = _reading_minutes(episode.word_count)
+            ET.SubElement(item, "description").text = (
+                f'Source: <a href="{episode.source_url}">{domain}</a> - ~{minutes} min read'
+            )
+        elif episode.word_count:
+            minutes = _reading_minutes(episode.word_count)
+            ET.SubElement(item, "description").text = (
+                f"{episode.title} - ~{minutes} min read"
+            )
         else:
             ET.SubElement(item, "description").text = episode.title
 

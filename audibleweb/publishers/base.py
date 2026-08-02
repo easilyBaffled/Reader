@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+from urllib.parse import urlparse
 
 
 @dataclass
@@ -17,6 +18,7 @@ class Episode:
     source_url: str | None
     public_url: str = ""  # set from publish()'s return value once known
     file_size_bytes: int = 0  # set from the stitched MP3's size once known
+    word_count: int = 0
 
 
 @runtime_checkable
@@ -61,3 +63,15 @@ def episode_slug(title: str, published: datetime) -> str:
     slug_title = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
     date_part = published.strftime("%Y-%m-%d")
     return f"{date_part}-{slug_title}" if slug_title else date_part
+
+
+def site_name(url: str | None) -> str:
+    """Human-readable site/domain for a source URL, e.g. 'nytimes.com'.
+
+    Falls back to the raw url if it can't be parsed into a netloc, so the
+    feed description never silently loses the source identifier.
+    """
+    if not url:
+        return ""
+    netloc = urlparse(url).netloc
+    return netloc.removeprefix("www.") if netloc else url

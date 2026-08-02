@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 from audibleweb.core.feed import FeedConfig, validate_feed
-from audibleweb.publishers.base import Episode, episode_slug
+from audibleweb.publishers.base import Episode, episode_slug, site_name
 from audibleweb.publishers.github_pages import (
     GitHubAuthError,
     GitHubPagesPublisher,
@@ -48,6 +48,30 @@ def test_episode_slug_sanitizes_title():
 def test_episode_slug_falls_back_to_date_when_title_has_no_alnum():
     slug = episode_slug("!!!", datetime(2026, 6, 13, tzinfo=UTC))
     assert slug == "2026-06-13"
+
+
+# --- site_name ------------------------------------------------------------------
+
+
+def test_site_name_strips_www_prefix():
+    assert site_name("https://www.example.com/article") == "example.com"
+
+
+def test_site_name_keeps_domain_without_www():
+    assert site_name("https://example.com/article") == "example.com"
+
+
+def test_site_name_preserves_port():
+    assert site_name("https://example.com:8080/article") == "example.com:8080"
+
+
+def test_site_name_falls_back_to_raw_url_when_unparseable():
+    assert site_name("not a url") == "not a url"
+
+
+def test_site_name_empty_for_none_or_blank():
+    assert site_name(None) == ""
+    assert site_name("") == ""
 
 
 # --- LocalPublisher --------------------------------------------------------------
