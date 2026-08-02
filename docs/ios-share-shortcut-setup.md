@@ -42,11 +42,10 @@ needed. Design reference: `docs/superpowers/specs/2026-08-01-ios-share-sheet-des
    then feed that List into this Set Variable).
 
 6. Add action **Repeat with Each**, Input: `VoicesList`.
-   - Inside the repeat: add **Get Dictionary Value**, key `name`, from
-     `Repeat Item`.
-   - Still inside the repeat: add **Add to Variable**, Variable:
-     `VoiceNames`, Value: the `name` value you just extracted. ("Add to
-     Variable" appends to an existing list rather than replacing it.)
+   - Inside the repeat: add **Add to Variable**, Variable: `VoiceNames`,
+     Value: `Repeat Item` (each item in `VoicesList` is already a plain text
+     voice name string; no dictionary extraction needed). ("Add to Variable"
+     appends to an existing list rather than replacing it.)
    - End Repeat.
 
 7. Add action **Choose from List**. List: `VoiceNames`. Prompt: "Choose a
