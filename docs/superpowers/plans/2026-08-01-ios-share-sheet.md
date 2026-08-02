@@ -42,7 +42,10 @@ needed. Design reference: `docs/superpowers/specs/2026-08-01-ios-share-sheet-des
   network (e.g. Tailscale hostname/IP — this guide assumes no auth token,
   so do **not** point `{SERVER_URL}` at a public URL).
 - Note your server's base URL, e.g. `http://100.101.102.103:5000`. You'll
-  paste this into Step 2 below.
+  paste this into Step 2 below. The server must actually be **bound** to
+  that reachable interface — check `config.yaml`'s `server.host` isn't
+  narrowed to `127.0.0.1`/localhost-only, or the Shortcut will fail to
+  connect with no clue why beyond a generic "unreachable" alert.
 
 ## Build steps
 
@@ -66,26 +69,37 @@ needed. Design reference: `docs/superpowers/specs/2026-08-01-ios-share-sheet-des
      "Get Contents of URL" from the variable picker in later steps — either
      way, note it's the response from this step).
 
-4. Add action **Get Dictionary Value**. Get value for key `voices` in
+4. Add action **If**: on the `VoicesResponse` magic variable, tap it and
+   choose the **Status Code** property (Shortcuts exposes this for
+   "Get Contents of URL" results) → condition: Status Code **is** `200`.
+   - **If branch** (success): leave empty — no action. Fall through to the
+     next step to parse the voice list.
+   - **Otherwise branch** (non-200, e.g. a 502 if the TTS engine backing
+     voice listing is down): add **Get Dictionary Value**, key `error`,
+     from `VoicesResponse` → add **Show Alert**, message = that value →
+     add action **Stop This Shortcut** (so it doesn't fall through and
+     silently show an empty/partial "Default only" voice menu).
+   - End If.
+
+5. Add action **Get Dictionary Value**. Get value for key `voices` in
    `VoicesResponse`. Rename its output to `VoicesList`.
 
-5. Add action **Set Variable**. Variable: `VoiceNames`. Value: a **List**
+6. Add action **Set Variable**. Variable: `VoiceNames`. Value: a **List**
    action's output containing a single text item `Default` (add a **List**
    action right before this step, set its one item to the text `Default`,
    then feed that List into this Set Variable).
 
-6. Add action **Repeat with Each**, Input: `VoicesList`.
-   - Inside the repeat: add **Get Dictionary Value**, key `name`, from
-     `Repeat Item`.
-   - Still inside the repeat: add **Add to Variable**, Variable:
-     `VoiceNames`, Value: the `name` value you just extracted. ("Add to
-     Variable" appends to an existing list rather than replacing it.)
+7. Add action **Repeat with Each**, Input: `VoicesList`.
+   - Inside the repeat: add **Add to Variable**, Variable: `VoiceNames`,
+     Value: `Repeat Item` (each item in `VoicesList` is already a plain text
+     voice name string; no dictionary extraction needed). ("Add to Variable"
+     appends to an existing list rather than replacing it.)
    - End Repeat.
 
-7. Add action **Choose from List**. List: `VoiceNames`. Prompt: "Choose a
+8. Add action **Choose from List**. List: `VoiceNames`. Prompt: "Choose a
    voice". Rename its result to `ChosenVoice`.
 
-8. Add action **If**: `ChosenVoice` **is** `Default`.
+9. Add action **If**: `ChosenVoice` **is** `Default`.
    - **In the If branch** (chosen voice is Default): add action
      **Dictionary** with two keys:
      - `type` (Text) = `url`
@@ -105,14 +119,14 @@ needed. Design reference: `docs/superpowers/specs/2026-08-01-ios-share-sheet-des
      either way).
    - End If.
 
-9. Add action **Get Contents of URL**.
-   - URL: `[ServerURL]/api/jobs`.
-   - Method: `POST`.
-   - Request Body: **JSON**, value = `RequestBody`.
-   - Tap the `...` menu → enable **Show Errors**.
-   - Rename its result to `JobsResponse`.
+10. Add action **Get Contents of URL**.
+    - URL: `[ServerURL]/api/jobs`.
+    - Method: `POST`.
+    - Request Body: **JSON**, value = `RequestBody`.
+    - Tap the `...` menu → enable **Show Errors**.
+    - Rename its result to `JobsResponse`.
 
-10. Add action **If**: on the `JobsResponse` magic variable, tap it and
+11. Add action **If**: on the `JobsResponse` magic variable, tap it and
     choose the **Status Code** property (Shortcuts exposes this for
     "Get Contents of URL" results) → condition: Status Code **is** `201`.
     - **If branch** (success): leave empty — no action. The Shortcut ends
@@ -124,12 +138,12 @@ needed. Design reference: `docs/superpowers/specs/2026-08-01-ios-share-sheet-des
       user still sees *an* alert, satisfying "never silent on failure").
     - End If.
 
-11. Add a top-level error path for both **Get Contents of URL** actions:
+12. Add a top-level error path for both **Get Contents of URL** actions:
     tap each action → with **Show Errors** enabled, a red "On Error" path
     becomes available in the shortcut editor. Attach a **Show Alert**
     action to each, message text: `AudibleWeb unreachable — check network`.
 
-12. Open the Shortcut's settings (`...` at top) → **Use as Share Sheet
+13. Open the Shortcut's settings (`...` at top) → **Use as Share Sheet
     Action**: ON. Under **Share Sheet Types**, restrict to **URLs** and
     **Text** (so it doesn't clutter the Share Sheet for photos/other types
     it can't use).
@@ -157,15 +171,15 @@ Re-read `docs/superpowers/specs/2026-08-01-ios-share-sheet-design.md`
 section "Testing / verification" (4 steps) and confirm the guide above, if
 followed exactly, produces a Shortcut capable of each one:
 
-1. Share → queued job appears — steps 1–10 cover this.
-2. Specific voice chosen → `voice_config.voice` matches — step 8's
+1. Share → queued job appears — steps 1–11 cover this.
+2. Specific voice chosen → `voice_config.voice` matches — step 9's
    Otherwise branch covers this.
-3. Server stopped → alert appears — step 11's error path covers this.
-4. Malformed/empty share → API's 400 `error` surfaces — step 10's
+3. Server stopped → alert appears — step 12's error path covers this.
+4. Malformed/empty share → API's 400 `error` surfaces — step 11's
    Otherwise branch covers this (assuming Share Sheet passes something;
    note in the guide that iOS won't invoke a Shortcut with no input at all
    for a Share Sheet action, so this case is bounded to "shared item isn't
-   a usable URL/text", which the restricted Share Sheet Types in step 12
+   a usable URL/text", which the restricted Share Sheet Types in step 13
    already narrows down).
 
 No gaps found — proceed.
@@ -231,4 +245,5 @@ afterward.
 - [ ] **Step 6: Confirm and close out**
 
 No commit needed (nothing in the repo changed in this task). Report back
-that all four checks passed, or note which one didn't and why.
+that all four verification steps (Steps 2-5) passed, or note which one
+didn't and why.

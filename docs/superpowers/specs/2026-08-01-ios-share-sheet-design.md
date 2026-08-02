@@ -32,8 +32,8 @@ Two approaches were considered:
 
 **No backend code changes are required.** `POST /api/jobs` already accepts
 `{"type": "url", "input": "<url>", "voice_config": {...}}` and creates a
-`queued` job (`audibleweb/api/routes.py:113`). `GET /api/voices` already
-lists available voices (`audibleweb/api/routes.py:363`). This spec is a
+`queued` job (`audibleweb/api/routes.py:96`). `GET /api/voices` already
+lists available voices (`audibleweb/api/routes.py:343`). This spec is a
 client-side (Shortcuts app) build guide plus one explicit assumption about
 network reachability.
 
