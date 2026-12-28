@@ -50,6 +50,7 @@ class PublisherConfig:
     token: str = ""  # GITHUB_PAT in .env
     max_episodes: int = 0  # 0 = unlimited; rotate out oldest when exceeded
     max_size_mb: int = 900  # GitHub Pages recommended limit; 0 = no check
+    git_timeout: float = 120.0  # seconds before a git clone/push is killed
 
 
 @dataclass

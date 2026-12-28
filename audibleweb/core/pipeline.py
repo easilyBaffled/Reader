@@ -358,6 +358,7 @@ def _build_publisher(
             max_episodes=config.publisher.max_episodes,
             max_size_mb=config.publisher.max_size_mb,
             on_progress=on_progress,
+            git_timeout=config.publisher.git_timeout,
         )
     raise ValueError(f"Unknown publisher type: {config.publisher.type!r}")
 

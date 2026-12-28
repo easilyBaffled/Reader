@@ -552,3 +552,116 @@ def test_run_git_times_out_and_kills_process(tmp_path, bare_repo, monkeypatch):
     with pytest.raises(GitHubPagesPublisherError, match="timed out"):
         run(publisher._run_git("push"))
     assert killed["called"] is True
+
+
+# --- gh-pages keeps no history (push timed out on an 870 MB backlog) --------
+
+
+def _remote_commit_count(bare_repo) -> int:
+    out = subprocess.run(
+        ["git", "--git-dir", str(bare_repo), "rev-list", "--count", "gh-pages"],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    return int(out.stdout.strip())
+
+
+def _remote_tree_paths(bare_repo) -> set[str]:
+    out = subprocess.run(
+        [
+            "git",
+            "--git-dir",
+            str(bare_repo),
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "gh-pages",
+        ],
+        capture_output=True,
+        check=True,
+        text=True,
+    )
+    return set(out.stdout.split())
+
+
+def _rev(cwd, ref: str) -> str:
+    out = subprocess.run(
+        ["git", "rev-parse", ref], cwd=cwd, capture_output=True, check=True, text=True
+    )
+    return out.stdout.strip()
+
+
+def test_each_publish_leaves_one_commit_on_remote(tmp_path, bare_repo):
+    e1 = _episode(title="First", published=datetime(2026, 1, 1, tzinfo=UTC))
+    e2 = _episode(title="Second", published=datetime(2026, 2, 1, tzinfo=UTC))
+    src = tmp_path / "src.mp3"
+    src.write_bytes(b"audio")
+    publisher = _publisher(tmp_path / "clone", bare_repo)
+
+    run(publisher.publish_and_update_feed(e1, src, [e1]))
+    run(publisher.publish_and_update_feed(e2, src, [e1, e2]))
+
+    assert _remote_commit_count(bare_repo) == 1
+    paths = _remote_tree_paths(bare_repo)
+    assert {"audio/2026-01-01-first.mp3", "audio/2026-02-01-second.mp3"} <= paths
+
+
+def test_failed_push_leaves_no_local_commit_and_next_push_carries_both(
+    tmp_path, bare_repo
+):
+    work_dir = tmp_path / "clone"
+    e1 = _episode(title="First", published=datetime(2026, 1, 1, tzinfo=UTC))
+    e2 = _episode(title="Second", published=datetime(2026, 2, 1, tzinfo=UTC))
+    src = tmp_path / "src.mp3"
+    src.write_bytes(b"audio")
+    publisher = _publisher(work_dir, bare_repo)
+    run(publisher.update_feed([]))  # clone + baseline push
+
+    hook = bare_repo / "hooks" / "pre-receive"
+    hook.write_text("#!/bin/sh\necho rejected >&2\nexit 1\n")
+    hook.chmod(0o755)
+    with pytest.raises(GitHubPagesPublisherError, match="git push failed"):
+        run(publisher.publish_and_update_feed(e1, src, [e1]))
+
+    # No failed commit stays behind: local branch == remote tip.
+    remote_tip = subprocess.run(
+        ["git", "--git-dir", str(bare_repo), "rev-parse", "gh-pages"],
+        capture_output=True,
+        check=True,
+        text=True,
+    ).stdout.strip()
+    assert _rev(work_dir, "gh-pages") == remote_tip
+    # The episode's file is still in the working tree for the next job.
+    assert (work_dir / "audio" / "2026-01-01-first.mp3").exists()
+
+    hook.unlink()
+    run(publisher.publish_and_update_feed(e2, src, [e1, e2]))
+
+    assert _remote_commit_count(bare_repo) == 1
+    paths = _remote_tree_paths(bare_repo)
+    assert {"audio/2026-01-01-first.mp3", "audio/2026-02-01-second.mp3"} <= paths
+
+
+def test_rotated_out_mp3_not_in_pushed_history(tmp_path, bare_repo):
+    work_dir = tmp_path / "clone"
+    e_old = _episode(title="Old", published=datetime(2026, 1, 1, tzinfo=UTC))
+    e_new = _episode(title="New", published=datetime(2026, 2, 1, tzinfo=UTC))
+    src = tmp_path / "src.mp3"
+    src.write_bytes(b"audio")
+    run(_publisher(work_dir, bare_repo).publish_and_update_feed(e_old, src, [e_old]))
+
+    rotating = GitHubPagesPublisher(
+        repo="testuser/testrepo",
+        token="",
+        work_dir=work_dir,
+        feed_config=FEED_CONFIG,
+        remote_url=str(bare_repo),
+        max_episodes=1,
+    )
+    run(rotating.publish_and_update_feed(e_new, src, [e_old, e_new]))
+
+    assert _remote_commit_count(bare_repo) == 1
+    paths = _remote_tree_paths(bare_repo)
+    assert "audio/2026-01-01-old.mp3" not in paths
+    assert "audio/2026-02-01-new.mp3" in paths

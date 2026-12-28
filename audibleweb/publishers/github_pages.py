@@ -2,7 +2,8 @@
 
 Flow per docs/design.md sec 6 "GitHub Pages Publisher Flow": maintain a shallow
 clone of the gh-pages branch in `work_dir`, copy the stitched MP3 / regenerated
-feed.xml into it, commit, and push. Push uses `--force` (sec 9: "Git push
+feed.xml into it, commit it as ONE parentless commit (no history, so a push
+carries only the current files), and push. Push uses `--force` (sec 9: "Git push
 conflict -> Force push (gh-pages is generated content)"). Git errors surface as
 `GitHubPagesPublisherError` (sec 9: "Git push auth failure -> Fail at publish
 stage. Audio preserved.") -- the source MP3 in data/audio/ is untouched on
@@ -196,22 +197,73 @@ class GitHubPagesPublisher:
         )
 
     async def _commit_and_push(self, message: str) -> None:
+        """Publish the working tree as ONE parentless commit and force-push it.
+
+        gh-pages is generated content, so it keeps no history: each push holds
+        only the current files. Old commits would otherwise drag every
+        rotated-out MP3 into the push (an 870 MB push timed out at 120s).
+        If the push fails, the local branch is reset to the remote tip so the
+        failed commit does not pile up into the next push.
+        """
         await self._run_git("add", "-A")
-        status = await self._run_git("status", "--porcelain")
-        if not status.strip():
+        tree = (await self._run_git("write-tree")).strip()
+        if tree == await self._remote_tree():
             return
         self._report("Committing changes")
-        await self._run_git(
-            "-c",
-            "user.name=AudibleWeb",
-            "-c",
-            "user.email=audibleweb@localhost",
-            "commit",
-            "-m",
-            message,
-        )
+        commit = (
+            await self._run_git(
+                "-c",
+                "user.name=AudibleWeb",
+                "-c",
+                "user.email=audibleweb@localhost",
+                "commit-tree",
+                tree,
+                "-m",
+                message,
+            )
+        ).strip()
+        await self._run_git("update-ref", f"refs/heads/{self.branch}", commit)
         self._report(f"Pushing to {self.repo}")
-        await self._run_git("push", "--force", "origin", self.branch)
+        try:
+            await self._run_git("push", "--force", "origin", self.branch)
+        except Exception:
+            await self._reset_to_remote()
+            raise
+        await self._prune_history()
+
+    async def _remote_tree(self) -> str | None:
+        """Tree id of the last-known remote tip, or None if there is none."""
+        try:
+            out = await self._run_git(
+                "rev-parse", "--verify", "--quiet", f"origin/{self.branch}^{{tree}}"
+            )
+        except GitHubPagesPublisherError:
+            return None
+        return out.strip() or None
+
+    async def _reset_to_remote(self) -> None:
+        """After a failed push: point the branch back at the remote tip.
+
+        --soft keeps the working tree and index, so the files this job wrote
+        are still there and the next job publishes them too. Errors here are
+        swallowed so the original push error is what surfaces.
+        """
+        try:
+            await self._run_git("fetch", "--quiet", "origin", self.branch)
+        except Exception:
+            pass  # offline: fall back to the last-known origin ref
+        try:
+            await self._run_git("reset", "--soft", "--quiet", f"origin/{self.branch}")
+        except Exception:
+            pass
+
+    async def _prune_history(self) -> None:
+        """Drop now-unreachable commits and MP3 blobs from .git. Non-fatal."""
+        try:
+            await self._run_git("reflog", "expire", "--expire=now", "--all")
+            await self._run_git("gc", "--prune=now", "--quiet")
+        except Exception:
+            pass
 
     async def verify_credentials(self) -> None:
         """Fail fast if the PAT can't reach the repo — call before the pipeline
